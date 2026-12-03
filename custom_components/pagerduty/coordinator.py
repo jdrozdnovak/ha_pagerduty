@@ -1,3 +1,5 @@
+"""Data update coordinator for the PagerDuty integration."""
+
 import logging
 from homeassistant.util import dt as dt_util
 from datetime import timedelta
@@ -15,24 +17,20 @@ SCAN_INTERVAL = timedelta(seconds=30)
 class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
     """Class to manage fetching PagerDuty data."""
 
-    def __init__(self, hass, session, ignored_team_ids):
+    def __init__(self, hass, config_entry, session, ignored_team_ids):
         """Initialize."""
         self.session = session
-        self.ignored_team_ids = ignored_team_ids
+        self.ignored_team_ids = set(ignored_team_ids)
+        self.teams = {}
         _LOGGER.debug(f"Ignored teams: {ignored_team_ids}")
 
         super().__init__(
-            hass, _LOGGER, name=DOMAIN, update_interval=SCAN_INTERVAL
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=DOMAIN,
+            update_interval=SCAN_INTERVAL,
         )
-
-    async def async_first_config_entry(self):
-        """Handle the first update of the config entry."""
-        try:
-            await self.async_refresh()
-        except UpdateFailed:
-            _LOGGER.warning(
-                "Initial data update failed, will retry in background"
-            )
 
     async def _async_update_data(self):
         """Fetch data from the PagerDuty API."""
@@ -54,13 +52,20 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
                 }
 
             team_ids = list(self.teams.keys())
+            active_team_ids = [
+                team_id
+                for team_id in team_ids
+                if team_id not in self.ignored_team_ids
+            ]
 
-            cleaned_ignored_team_ids = list(
-                set(team_ids) - set(self.ignored_team_ids)
-            )
-            services = await self.hass.async_add_executor_job(
-                self.fetch_services, cleaned_ignored_team_ids
-            )
+            if team_ids and not active_team_ids:
+                # Every team is ignored. Do not fall back to listing all
+                # services of the account, that would include the ignored ones.
+                services = []
+            else:
+                services = await self.hass.async_add_executor_job(
+                    self.fetch_services, active_team_ids
+                )
             _LOGGER.debug(f"Filtered services: {services[:2]}")
 
             service_ids = [service["id"] for service in services]
@@ -84,8 +89,8 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
                 "on_call_schedules": on_call_schedules,
             }
         except Exception as e:
-            _LOGGER.error(f"Error communicating with PagerDuty API: {e}")
-            raise UpdateFailed(f"Error communicating with API: {e}")
+            # The coordinator logs the failure, once, when it starts failing.
+            raise UpdateFailed(f"Error communicating with API: {e}") from e
 
     def fetch_user(self):
         """Fetch user data."""
@@ -108,7 +113,7 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
 
     def fetch_teams(self):
         """Fetch team data."""
-        teams = self.session.rget("/teams")
+        teams = self.session.list_all("teams")
         return {team["id"]: team["name"] for team in teams}
 
     def fetch_on_call_schedules(self, user_id, time_zone):
@@ -162,18 +167,22 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
         return schedules
 
     def fetch_services(self, team_ids):
-        """Fetch services for given team IDs."""
+        """Fetch services for given team IDs, or all services without them."""
+        params = {"include[]": "teams"}
         if team_ids:
-            all_services = self.session.list_all(
-                "services",
-                params={"team_ids[]": team_ids, "include[]": "teams"},
-            )
-            for service in all_services:
-                first_team = service["teams"][0]
+            params["team_ids[]"] = team_ids
+
+        all_services = self.session.list_all("services", params=params)
+        for service in all_services:
+            teams = service.get("teams") or []
+            if teams:
+                first_team = teams[0]
                 service["team_name"] = first_team.get("name", "Unknown")
                 service["team_id"] = first_team.get("id", "Unknown")
-        else:
-            all_services = self.session.list_all("services")
+            else:
+                # A service does not have to belong to a team.
+                service["team_name"] = None
+                service["team_id"] = None
 
         return all_services
 

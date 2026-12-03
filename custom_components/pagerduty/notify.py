@@ -1,7 +1,10 @@
+"""Notify platform for the PagerDuty integration."""
+
 import logging
-from pagerduty import RestApiV2Client, EventsApiV2Client, Error
+from pagerduty import EventsApiV2Client, Error
 from homeassistant.components.notify import BaseNotificationService
-from .const import DOMAIN
+from . import create_client
+from .const import API_BASE_URLS, CONF_API_BASE_URL, DEFAULT_API_BASE_URL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -14,14 +17,19 @@ async def async_get_service(hass, config, discovery_info=None):
         return None
 
     api_key = discovery_info[CONF_API_KEY]
-    api_base_url = discovery_info.get("api_base_url")
+    api_base_url = (
+        discovery_info.get(CONF_API_BASE_URL) or DEFAULT_API_BASE_URL
+    )
 
-    session = RestApiV2Client(api_key)
-    session.url = api_base_url
+    session = await hass.async_add_executor_job(
+        create_client, api_key, api_base_url
+    )
     return PagerDutyNotificationService(session, api_base_url)
 
 
 class PagerDutyNotificationService(BaseNotificationService):
+    """Trigger PagerDuty incidents from the notify action."""
+
     def __init__(self, session, api_base_url):
         """Initialize the service."""
         self.session = session
@@ -29,14 +37,20 @@ class PagerDutyNotificationService(BaseNotificationService):
 
     def send_message(self, message="", **kwargs):
         """Send a message to PagerDuty."""
-        service_id = kwargs.get("data", {}).get("service_id")
+        service_id = (kwargs.get("data") or {}).get("service_id")
         if not service_id:
             _LOGGER.error(
                 "Service ID not provided for PagerDuty notification."
             )
             return
 
-        integration_key = get_integration_key(self.session, service_id)
+        try:
+            integration_key = get_integration_key(self.session, service_id)
+        except Error as e:
+            _LOGGER.error(
+                f"Failed to retrieve PagerDuty integration key for service_id: {service_id}: {e}"
+            )
+            return
         if not integration_key:
             _LOGGER.error(
                 f"Failed to retrieve PagerDuty integration key for service_id: {service_id}"
@@ -45,7 +59,7 @@ class PagerDutyNotificationService(BaseNotificationService):
 
         events_api_base_url = (
             "https://events.pagerduty.com"
-            if self.api_base_url == "https://api.pagerduty.com"
+            if self.api_base_url == API_BASE_URLS["US"]
             else "https://events.eu.pagerduty.com"
         )
         event_session = EventsApiV2Client(integration_key)

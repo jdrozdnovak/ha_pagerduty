@@ -1,7 +1,9 @@
+"""On-call calendar for the PagerDuty integration."""
+
 import logging
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.util import dt as dt_util
-from .const import DOMAIN
+from .entity import pagerduty_device_info
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,7 +76,7 @@ class PagerDutyCalendarData:
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
     """Set up the calendar entry."""
-    coordinator = hass.data[DOMAIN][config_entry.entry_id]["coordinator"]
+    coordinator = config_entry.runtime_data
     user_id = coordinator.data.get("user_id", "")
     async_add_entities([PagerDutyCalendar(coordinator, user_id)], True)
 
@@ -92,17 +94,7 @@ class PagerDutyCalendar(CalendarEntity):
             self.coordinator, self.user_id
         )
         self._events = []
-
-    @property
-    def device_info(self):
-        """Return device info for linking this entity to the unique PagerDuty device."""
-        unique_device_name = f"PagerDuty_{self.coordinator.data.get('user_id', 'default_user_id')}"
-        return {
-            "identifiers": {(DOMAIN, unique_device_name)},
-            "name": unique_device_name,
-            "manufacturer": "PagerDuty Inc.",
-            "via_device": (DOMAIN, unique_device_name),
-        }
+        self._attr_device_info = pagerduty_device_info(coordinator)
 
     async def async_get_events(self, hass, start_date, end_date):
         """Return events between start_date and end_date."""

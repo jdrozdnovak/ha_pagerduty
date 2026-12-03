@@ -1,8 +1,18 @@
+"""Config flow for the PagerDuty integration."""
+
 import voluptuous as vol
 import logging
 from homeassistant import config_entries
 from homeassistant.const import CONF_API_KEY
-from .const import DOMAIN, REQUIRED_ROLES
+from .const import (
+    API_BASE_URLS,
+    CONF_API_BASE_URL,
+    CONF_API_SERVER,
+    CONF_IGNORED_TEAM_IDS,
+    DEFAULT_API_SERVER,
+    DOMAIN,
+    REQUIRED_ROLES,
+)
 from pagerduty import RestApiV2Client, Error
 
 _LOGGER = logging.getLogger(__name__)
@@ -18,36 +28,36 @@ class PagerDutyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
 
         if user_input is not None:
+            api_key = user_input[CONF_API_KEY]
+            self._async_abort_entries_match({CONF_API_KEY: api_key})
+
             api_base_url = self._get_api_url(
-                user_input.get("api_server", "US")
+                user_input.get(CONF_API_SERVER, DEFAULT_API_SERVER)
             )
 
-            valid, user_data = await self.hass.async_add_executor_job(
-                self._test_api_key_and_fetch_user_data,
-                user_input[CONF_API_KEY],
-                api_base_url,
+            error = await self.hass.async_add_executor_job(
+                self._test_api_key, api_key, api_base_url
             )
-            if valid:
-                user_input.update(user_data)
-            else:
-                errors["base"] = "invalid_api_key_or_roles"
-
-            if not errors:
-                user_input["api_base_url"] = api_base_url
+            if error is None:
                 return self.async_create_entry(
-                    title="PagerDuty", data=user_input
+                    title="PagerDuty",
+                    data={**user_input, CONF_API_BASE_URL: api_base_url},
                 )
+            errors["base"] = error
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_API_KEY): str,
-                    vol.Optional("ignored_team_ids", default=""): str,
-                    vol.Optional("api_server", default="US"): vol.In(
-                        ["US", "EU"]
-                    ),
-                }
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_API_KEY): str,
+                        vol.Optional(CONF_IGNORED_TEAM_IDS, default=""): str,
+                        vol.Optional(
+                            CONF_API_SERVER, default=DEFAULT_API_SERVER
+                        ): vol.In(list(API_BASE_URLS)),
+                    }
+                ),
+                user_input,
             ),
             errors=errors,
         )
@@ -55,49 +65,26 @@ class PagerDutyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     def _get_api_url(api_server):
         """Return the API base URL based on the server choice."""
-        return (
-            "https://api.pagerduty.com"
-            if api_server == "US"
-            else "https://api.eu.pagerduty.com"
-        )
+        return API_BASE_URLS.get(api_server, API_BASE_URLS[DEFAULT_API_SERVER])
 
-    def _test_api_key_and_fetch_user_data(self, api_key, api_base_url):
-        """Test the API key and fetch abilities to validate roles."""
-        session = RestApiV2Client(api_key)
-        session.url = api_base_url
+    @staticmethod
+    def _test_api_key(api_key, api_base_url):
+        """Test the API key. Return an error key, or None if the key works."""
         try:
-            abilities = session.rget("/abilities")
+            with RestApiV2Client(api_key, base_url=api_base_url) as session:
+                abilities = session.rget("/abilities")
             _LOGGER.debug(f"Available roles: {abilities}")
         except Error as e:
             _LOGGER.error(f"Failed to access PagerDuty API: {e}")
-            return False, {}
-
-        try:
-            # for future role check discovery
-            # if not self._validate_user_roles(abilities):
-            #     raise PDClientError("User does not have required roles")
-            user = session.rget("/users/me", params={"include[]": "teams"})
-            _LOGGER.debug(f"User {user}")
-            return True, {"user": user}
-        except Error:
-            _LOGGER.info("API key may be an account key; checking for owner")
-
-        try:
-            users = session.rget("/users", params={"include[]": "teams"})
-            owners = [u for u in users if u["role"] == "owner"]
-            if not owners:
-                _LOGGER.warning("Could not find an owner for the account")
-                return True, {}
-            if len(owners) > 1:
-                _LOGGER.warning("Multiple owners found; using the first encountered")
-            user = owners[0]
-            return True, {"user": user}
-        except Error:
-            _LOGGER.warning("Could not retrieve users for the account")
-            return True, {}
+            status = getattr(e.response, "status_code", None)
+            if status in (401, 403):
+                return "invalid_api_key"
+            return "cannot_connect"
+        return None
 
     def _validate_user_roles(self, abilities):
         """Check if user has the required roles based on abilities."""
+        # for future role check discovery
         processed_abilities = set()
 
         for ability in abilities:
