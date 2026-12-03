@@ -1,17 +1,4 @@
 {
-    "services": {
-        "send_notification": {
-            "name":"PagerDuty Notification",
-            "description": "Send a notification to PagerDuty Service ID.",
-            "fields": {
-                "service_id": {
-                    "name":"PagerDuty Notification",
-                    "description": "The unique ID of the PagerDuty service",
-                    "example": "P123456"
-                }
-            }
-        }
-    },
     "title": "PagerDuty",
     "config": {
         "step": {
@@ -19,15 +6,23 @@
                 "title": "Connect to PagerDuty",
                 "description": "Enter your API key to connect to PagerDuty.",
                 "data": {
-                    "api_key": "API Key",
-                    "ignored_team_ids": "Ignored Team IDs (comma-separated)",
-                    "api_server": "PagerDuty API Server"
+                    "api_key": "API key",
+                    "ignored_team_ids": "Ignored team IDs (comma-separated)",
+                    "api_server": "PagerDuty API server"
+                },
+                "data_description": {
+                    "api_key": "A PagerDuty REST API key. A personal user token or an account-level key both work.",
+                    "ignored_team_ids": "Services of these teams are not added. Example: PABC123,PDEF456",
+                    "api_server": "Choose EU if your PagerDuty account is in the EU service region (your PagerDuty address ends in eu.pagerduty.com)."
                 }
             }
         },
         "error": {
-            "invalid_api_key": "The API key is invalid. Please check and try again.",
-            "invalid_api_key_or_roles": "Missing api roles"
+            "invalid_api_key": "PagerDuty rejected the API key. Check the key and that the selected API server matches your account's region.",
+            "cannot_connect": "Could not reach PagerDuty. Check your network connection and try again."
+        },
+        "abort": {
+            "already_configured": "This API key is already configured."
         }
     }
 }

@@ -1,71 +1,75 @@
 """The PagerDuty integration for Home Assistant."""
 
 import logging
-from homeassistant import config_entries, core
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_API_KEY, CONF_NAME, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.const import CONF_API_KEY, Platform, CONF_NAME
-from homeassistant.helpers import (
-    discovery,
-    config_validation,
-    typing,
-)
-from datetime import timedelta
-from .const import DOMAIN
+from homeassistant.helpers import config_validation, discovery
+from homeassistant.helpers.typing import ConfigType
 from pagerduty import RestApiV2Client
+
+from .const import (
+    CONF_API_BASE_URL,
+    CONF_IGNORED_TEAM_IDS,
+    DEFAULT_API_BASE_URL,
+    DOMAIN,
+)
 from .coordinator import PagerDutyDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR, Platform.CALENDAR]
 CONFIG_SCHEMA = config_validation.config_entry_only_config_schema(DOMAIN)
-SCAN_INTERVAL = timedelta(seconds=30)
+DATA_HASS_CONFIG = f"{DOMAIN}_hass_config"
 
 
-async def async_setup(hass: HomeAssistant, config: typing.ConfigType) -> bool:
+def create_client(api_key: str, api_base_url: str | None) -> RestApiV2Client:
+    """Create a PagerDuty REST API client.
+
+    Building the client does blocking I/O, so call this from an executor.
+    """
+    return RestApiV2Client(api_key, base_url=api_base_url or DEFAULT_API_BASE_URL)
+
+
+def parse_team_ids(value: str | list[str] | None) -> set[str]:
+    """Turn the comma-separated team ID option into a set of team IDs."""
+    if not value:
+        return set()
+    if isinstance(value, str):
+        value = value.split(",")
+    return {team_id.strip() for team_id in value if team_id.strip()}
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the PagerDuty integration."""
-    _LOGGER.debug("Setting up PagerDuty integration")
-    _LOGGER.debug(f"Configuration data: {config}")
-
-    if DOMAIN not in config:
-        return True
-
-    hass.async_create_task(
-        hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": config_entries.SOURCE_IMPORT},
-            data=config[DOMAIN],
-        )
-    )
-
+    # The notify platform is loaded through discovery, which needs the
+    # Home Assistant configuration.
+    hass.data[DATA_HASS_CONFIG] = config
     return True
 
 
-async def async_setup_entry(
-    hass: core.HomeAssistant, entry: config_entries.ConfigEntry
-) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up PagerDuty from a config entry."""
-
-    _LOGGER.debug(f"Setting up config entry: {entry}")
-
     api_key = entry.data[CONF_API_KEY]
-    ignored_team_ids = entry.data.get("ignored_team_ids", "")
-    api_base_url = entry.data.get("api_base_url")
-    session = RestApiV2Client(api_key)
-    session.url = api_base_url
+    api_base_url = entry.data.get(CONF_API_BASE_URL) or DEFAULT_API_BASE_URL
+    ignored_team_ids = parse_team_ids(entry.data.get(CONF_IGNORED_TEAM_IDS))
 
-    _LOGGER.debug(f"Ignored team IDs: {ignored_team_ids}")
-    _LOGGER.debug(f"API base URL: {api_base_url}")
+    _LOGGER.debug("Ignored team IDs: %s", ignored_team_ids)
+    _LOGGER.debug("API base URL: %s", api_base_url)
 
+    session = await hass.async_add_executor_job(
+        create_client, api_key, api_base_url
+    )
     coordinator = PagerDutyDataUpdateCoordinator(
-        hass, session, ignored_team_ids
+        hass, entry, session, ignored_team_ids
     )
 
-    await coordinator.async_first_config_entry()
+    # Raises ConfigEntryNotReady when PagerDuty cannot be reached, so Home
+    # Assistant retries the setup instead of loading without data.
+    await coordinator.async_config_entry_first_refresh()
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-        "coordinator": coordinator,
-        "session": session,
-    }
+    entry.runtime_data = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -77,10 +81,20 @@ async def async_setup_entry(
             {
                 CONF_NAME: DOMAIN,
                 CONF_API_KEY: api_key,
-                "api_base_url": api_base_url,
+                CONF_API_BASE_URL: api_base_url,
             },
-            entry.data,
+            hass.data[DATA_HASS_CONFIG],
         )
     )
 
     return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload a PagerDuty config entry."""
+    unload_ok = await hass.config_entries.async_unload_platforms(
+        entry, PLATFORMS
+    )
+    if unload_ok:
+        await hass.async_add_executor_job(entry.runtime_data.session.close)
+    return unload_ok
