@@ -1,4 +1,4 @@
 {
-	"name": "Pagerduty Integration for Home Assistant",
+	"name": "PagerDuty",
 	"homeassistant": "2025.12.0"
 }
