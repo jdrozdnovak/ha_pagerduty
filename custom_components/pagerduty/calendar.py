@@ -1,11 +1,8 @@
 """On-call calendar for the PagerDuty integration."""
 
-import logging
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.util import dt as dt_util
 from .entity import pagerduty_device_info
-
-_LOGGER = logging.getLogger(__name__)
 
 
 class PagerDutyCalendarData:
@@ -18,53 +15,36 @@ class PagerDutyCalendarData:
         self.events = []
 
     async def fetch_all_events(self):
-        """Fetch all events from the coordinator data."""
+        """Build events from the rendered on-call shifts."""
         self.events.clear()
-        new_schedules = self.coordinator.data.get("on_call_schedules", [])
-        for schedule_details in new_schedules:
-            self._process_schedule(schedule_details)
+        seen_shifts = set()
+        for on_call in self.coordinator.data.get("on_calls", []):
+            schedule = on_call.get("schedule") or {}
+            schedule_id = schedule.get("id")
+            user = on_call.get("user") or {}
+            if not schedule_id or not user or user.get("id") != self.user_id:
+                continue
+
+            start = self._parse_datetime(on_call.get("start"))
+            end = self._parse_datetime(on_call.get("end"))
+            if start is None or end is None:
+                continue
+            # A schedule can appear at multiple escalation levels or policies.
+            shift = (schedule_id, start, end)
+            if shift in seen_shifts:
+                continue
+            seen_shifts.add(shift)
+            self.events.append(
+                CalendarEvent(
+                    summary=schedule.get("summary", "On-call"),
+                    start=start,
+                    end=end,
+                    location=user.get("summary", ""),
+                    description=f"Schedule ID: {schedule_id}",
+                    uid=f"{schedule_id}-oncall-{start.isoformat()}-{end.isoformat()}",
+                )
+            )
         return self.events
-
-    def _process_schedule(self, schedule_details):
-        """Process each schedule to extract events."""
-        schedule_entries = schedule_details.get("final_schedule", {}).get(
-            "rendered_schedule_entries"
-        ) or schedule_details.get("schedule_layers", [{}])[0].get(
-            "rendered_schedule_entries", []
-        )
-        for entry in schedule_entries:
-            if entry.get("user", {}).get("id") == self.user_id:
-                self._add_event(entry, schedule_details)
-
-    def _add_event(self, entry, schedule_details):
-        """Add an event to the events list."""
-        start = self._parse_datetime(entry.get("start"))
-        end = self._parse_datetime(entry.get("end"))
-        event = self._create_event(entry, schedule_details, start, end)
-        self.events.append(event)
-
-    def _create_event(self, entry, schedule_details, start, end):
-        """Create a new CalendarEvent from a schedule entry."""
-        unique_id_part = self._get_unique_id_part(
-            entry, schedule_details["id"]
-        )
-        uid = f"{schedule_details['id']}-{unique_id_part}"
-        return CalendarEvent(
-            summary=schedule_details["name"],
-            start=start,
-            end=end,
-            location=entry["user"]["summary"],
-            description=f"Schedule ID: {schedule_details['id']}",
-            uid=uid,
-        )
-
-    @staticmethod
-    def _get_unique_id_part(entry, schedule_id):
-        """Generate a unique part of an ID for each entry."""
-        entry_date = PagerDutyCalendarData._parse_datetime(
-            entry.get("start")
-        ).date()
-        return f"{schedule_id}-{entry_date}"
 
     @staticmethod
     def _parse_datetime(date_str):
@@ -102,7 +82,7 @@ class PagerDutyCalendar(CalendarEntity):
         return [
             event
             for event in all_events
-            if event.start <= end_date and event.end >= start_date
+            if event.start < end_date and event.end > start_date
         ]
 
     async def async_update(self):
