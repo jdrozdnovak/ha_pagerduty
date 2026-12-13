@@ -22,6 +22,7 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
         self.session = session
         self.ignored_team_ids = set(ignored_team_ids)
         self.teams = {}
+        self._on_calls_failed = False
         _LOGGER.debug(f"Ignored teams: {ignored_team_ids}")
 
         super().__init__(
@@ -76,17 +77,31 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
             )
             _LOGGER.debug(f"Fetched incidents. Sample: {incidents[:2]}")
 
-            on_call_schedules = await self.hass.async_add_executor_job(
-                self.fetch_on_call_schedules,
-                user_id,
-                str(dt_util.DEFAULT_TIME_ZONE),
-            )
+            try:
+                on_calls = await self.hass.async_add_executor_job(
+                    self.fetch_on_calls, user_id
+                )
+            except Error as e:
+                # The calendar must not take the incident sensors down with
+                # it. Keep the shifts of the last successful update.
+                if not self._on_calls_failed:
+                    _LOGGER.warning(
+                        "Could not fetch on-call shifts, the calendar keeps "
+                        "the last ones fetched: %s",
+                        e,
+                    )
+                    self._on_calls_failed = True
+                on_calls = self.data.get("on_calls", []) if self.data else []
+            else:
+                if self._on_calls_failed:
+                    _LOGGER.info("Fetching on-call shifts works again")
+                    self._on_calls_failed = False
 
             return {
                 "user_id": user_id,
                 "services": services,
                 "incidents": incidents,
-                "on_call_schedules": on_call_schedules,
+                "on_calls": on_calls,
             }
         except Exception as e:
             # The coordinator logs the failure, once, when it starts failing.
@@ -116,55 +131,23 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
         teams = self.session.list_all("teams")
         return {team["id"]: team["name"] for team in teams}
 
-    def fetch_on_call_schedules(self, user_id, time_zone):
-        """Fetch on-call schedules based on user_id from PagerDuty."""
-        _LOGGER.debug(f"Fetching on-call schedules for user_id: {user_id}")
+    def fetch_on_calls(self, user_id):
+        """Fetch all pages of rendered shifts overlapping the 14-day window.
 
-        now = dt_util.now()
-        until_date = now + timedelta(days=14)
+        The window starts at local midnight so it includes earlier shifts today.
+        """
+        today = dt_util.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        until = today + timedelta(days=14)
 
         on_call_params = {
-            "time_zone": str(now.tzinfo),
-            "until": until_date.strftime("%Y-%m-%d"),
+            "time_zone": str(today.tzinfo),
+            "since": today.isoformat(),
+            "until": until.isoformat(),
         }
         if user_id:
             on_call_params["user_ids[]"] = user_id
 
-        response = self.session.rget("/oncalls", params=on_call_params)
-
-        on_calls_data = response if response else []
-
-        unique_schedule_ids = set()
-        for on_call in on_calls_data:
-            _LOGGER.debug(f"On Calls: {on_call}")
-            schedule = on_call.get("schedule")
-            if schedule is not None:
-                schedule_id = schedule.get("id")
-                if schedule_id:
-                    unique_schedule_ids.add(schedule_id)
-            else:
-                _LOGGER.debug("Schedule is None")
-
-        _LOGGER.debug(f"Unique schedule IDs: {unique_schedule_ids}")
-
-        schedules = []
-        schedule_params = {
-            "time_zone": time_zone,
-            "since": now.strftime("%Y-%m-%d"),
-            "until": until_date.strftime("%Y-%m-%d"),
-        }
-        for schedule_id in unique_schedule_ids:
-            schedule_url = f"/schedules/{schedule_id}"
-            schedule_data = self.session.rget(
-                schedule_url, params=schedule_params
-            )
-            if schedule_data:
-                schedules.append(schedule_data)
-                _LOGGER.debug(
-                    f"Fetched schedule for schedule_id {schedule_id}: {schedule_data}"
-                )
-
-        return schedules
+        return self.session.list_all("oncalls", params=on_call_params)
 
     def fetch_services(self, team_ids):
         """Fetch services for given team IDs, or all services without them."""
