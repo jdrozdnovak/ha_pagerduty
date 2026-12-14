@@ -1,5 +1,6 @@
 """On-call calendars for the PagerDuty integration.
 
+The combined calendar shows all on-call shifts for the user.
 One calendar entity is created per on-call rotation the user participates in,
 where a rotation is identified by the tuple (schedule_id, policy_id, level).
 Overlapping rotations therefore show up as independent entities with their
@@ -123,6 +124,73 @@ def _build_events_for_rotation(data, user_id, rotation):
     return events
 
 
+class PagerDutyCalendar(CalendarEntity):
+    """The combined on-call calendar for a user."""
+
+    def __init__(self, coordinator, user_id):
+        self.coordinator = coordinator
+        self.user_id = user_id
+        self._attr_name = "PagerDuty On-Call Schedule"
+        self._attr_unique_id = f"pd_oncall_calendar_{user_id}"
+        self._attr_device_info = pagerduty_device_info(coordinator)
+        self._events = []
+
+    def _build_events(self):
+        """Build one event per schedule and shift window."""
+        events = []
+        seen_shifts = set()
+        for on_call in self.coordinator.data.get("on_calls", []):
+            schedule = on_call.get("schedule") or {}
+            schedule_id = schedule.get("id")
+            user = on_call.get("user") or {}
+            if not schedule_id or not user or user.get("id") != self.user_id:
+                continue
+            start = _parse_datetime(on_call.get("start"))
+            end = _parse_datetime(on_call.get("end"))
+            if start is None or end is None:
+                continue
+            shift = (schedule_id, start, end)
+            if shift in seen_shifts:
+                continue
+            seen_shifts.add(shift)
+            events.append(
+                CalendarEvent(
+                    summary=schedule.get("summary", "On-call"),
+                    start=start,
+                    end=end,
+                    location=user.get("summary", ""),
+                    description=f"Schedule ID: {schedule_id}",
+                    uid=(
+                        f"{schedule_id}-oncall-"
+                        f"{start.isoformat()}-{end.isoformat()}"
+                    ),
+                )
+            )
+        return events
+
+    async def async_get_events(self, hass, start_date, end_date):
+        """Return events that overlap the requested range."""
+        return [
+            event
+            for event in self._build_events()
+            if event.start < end_date and event.end > start_date
+        ]
+
+    async def async_update(self):
+        """Refresh the events used by the calendar state."""
+        self._events = self._build_events()
+
+    @property
+    def event(self):
+        """Return the current or next upcoming event."""
+        now = dt_util.now()
+        return min(
+            (event for event in self._events if event.end > now),
+            key=lambda event: event.start,
+            default=None,
+        )
+
+
 class PagerDutyRotationCalendar(CoordinatorEntity, CalendarEntity):
     """One calendar entity for a single on-call rotation."""
 
@@ -174,9 +242,10 @@ class PagerDutyRotationCalendar(CoordinatorEntity, CalendarEntity):
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
-    """Set up PagerDuty on-call rotation calendars."""
+    """Set up the combined calendar and discover rotation calendars."""
     coordinator = config_entry.runtime_data
     user_id = coordinator.data.get("user_id", "")
+    async_add_entities([PagerDutyCalendar(coordinator, user_id)], True)
     known: set[Rotation] = set()
 
     def _discover_and_add():
