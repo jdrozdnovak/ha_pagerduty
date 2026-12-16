@@ -1,64 +1,60 @@
 name: Automated Release Workflow
 
+# Release from the push that merging a pull request makes to main, not from
+# the pull_request event: for a pull request from a fork, that event's run
+# waits for approval and gets a read-only token that cannot push the tag.
 on:
   push:
     branches:
-        - 'dev'
-    paths:
-      - 'custom_components/**'
-  pull_request:
-    types:
-        - closed
-    branches:
-        - main
+      - main
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
-  beta-release:
-    if: github.ref != 'refs/heads/main'
+  pull-request:
     runs-on: ubuntu-latest
+    outputs:
+      number: ${{ steps.find.outputs.number }}
+      head_ref: ${{ steps.find.outputs.head_ref }}
+      same_repo: ${{ steps.find.outputs.same_repo }}
     steps:
-      - name: Check out code
-        uses: actions/checkout@v6
-        with:
-            fetch-depth: '0'
-
-      - name: Compute next version (Beta)
-        id: bump_beta_version
-        uses: anothrNick/github-tag-action@1
+      - name: Find the merged pull request
+        id: find
         env:
-            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-            PRERELEASE: true
-            WITH_V: true
-            DEFAULT_BUMP: "patch"
-            PRERELEASE_SUFFIX: beta.${{ github.run_number }}
-            DRY_RUN: true
-
-      - name: Stamp version into manifest and tag
-        env:
-            VERSION_TAG: ${{ steps.bump_beta_version.outputs.new_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
-            jq --arg version "$VERSION_TAG" '.version = $version' custom_components/pagerduty/manifest.json > temp.json
-            mv temp.json custom_components/pagerduty/manifest.json
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "Release $VERSION_TAG"
-            git tag -a "$VERSION_TAG" -m "Release $VERSION_TAG"
-            git push origin "refs/tags/$VERSION_TAG"
-
-      - name: Create or Overwrite Beta Release
-        uses: ncipollo/release-action@v1
-        with:
-            token: ${{ secrets.GITHUB_TOKEN }}
-            tag: ${{ steps.bump_beta_version.outputs.new_tag }}
-            name: Beta Release - ${{ steps.bump_beta_version.outputs.new_tag }}
-            allowUpdates: true
-            prerelease: true
+          # GitHub can take a moment to link a new merge commit to its pull request.
+          for attempt in 1 2 3; do
+            pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '
+              [.[] | select(.merged_at != null and .merge_commit_sha == $ENV.SHA)][0]
+              | select(. != null)
+              | "\(.number)\t\(.head.ref)\t\(.head.repo.full_name // "")"')
+            if [ -n "$pr" ]; then
+              break
+            fi
+            sleep 10
+          done
+          if [ -z "$pr" ]; then
+            echo "::notice::$SHA is not the merge of a pull request, nothing to release."
+            exit 0
+          fi
+          IFS=$'\t' read -r number head_ref head_repo <<< "$pr"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "head_ref=$head_ref" >> "$GITHUB_OUTPUT"
+          if [ "$head_repo" = "$REPO" ]; then
+            echo "same_repo=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "same_repo=false" >> "$GITHUB_OUTPUT"
+          fi
 
   purge-beta-releases:
-    if: github.event.pull_request.merged == true
+    needs: pull-request
+    # The branch of a fork has no beta releases in this repository.
+    if: needs.pull-request.outputs.same_repo == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -66,48 +62,54 @@ jobs:
       - name: Purge Beta Releases
         run: bash ./purge.sh
         env:
-            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-            MERGED_BRANCH: ${{ github.event.pull_request.head.ref }}
-            GITHUB_REPOSITORY: ${{ github.repository }}
-
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGED_BRANCH: ${{ needs.pull-request.outputs.head_ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
 
   latest-release:
-    if: github.event.pull_request.merged == true
+    needs: pull-request
+    if: needs.pull-request.outputs.number != ''
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
         uses: actions/checkout@v6
         with:
-            ref: ${{ github.event.pull_request.merge_commit_sha }}
-            fetch-depth: '0'
+          fetch-depth: '0'
 
       - name: Compute next version (Latest)
         id: bump_latest_version
         uses: anothrNick/github-tag-action@1
         env:
-            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-            WITH_V: true
-            DEFAULT_BUMP: "minor"
-            DRY_RUN: true
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WITH_V: true
+          DEFAULT_BUMP: "minor"
+          DRY_RUN: true
 
       - name: Stamp version into manifest and tag
         env:
-            VERSION_TAG: ${{ steps.bump_latest_version.outputs.new_tag }}
+          VERSION_TAG: ${{ steps.bump_latest_version.outputs.new_tag }}
         run: |
-            jq --arg version "$VERSION_TAG" '.version = $version' custom_components/pagerduty/manifest.json > temp.json
-            mv temp.json custom_components/pagerduty/manifest.json
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "Release $VERSION_TAG"
-            git tag -a "$VERSION_TAG" -m "Release $VERSION_TAG"
-            git push origin "refs/tags/$VERSION_TAG"
+          jq --arg version "$VERSION_TAG" '.version = $version' custom_components/pagerduty/manifest.json > temp.json
+          mv temp.json custom_components/pagerduty/manifest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release $VERSION_TAG"
+          git tag -a "$VERSION_TAG" -m "Release $VERSION_TAG"
+          git push origin "refs/tags/$VERSION_TAG"
+
+      - name: Use the pull request description as release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.pull-request.outputs.number }}
+        run: gh api "repos/$REPO/pulls/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/release-notes.md"
 
       - name: Create Latest Release
         uses: ncipollo/release-action@v1
         with:
-            token: ${{ secrets.GITHUB_TOKEN }}
-            tag: ${{ steps.bump_latest_version.outputs.new_tag }}
-            name: "Release ${{ steps.bump_latest_version.outputs.new_tag }}"
-            body: ${{ github.event.pull_request.body }}
-            draft: false
-            prerelease: false
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag: ${{ steps.bump_latest_version.outputs.new_tag }}
+          name: "Release ${{ steps.bump_latest_version.outputs.new_tag }}"
+          bodyFile: ${{ runner.temp }}/release-notes.md
+          draft: false
+          prerelease: false
