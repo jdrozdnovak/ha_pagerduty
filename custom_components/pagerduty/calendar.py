@@ -1,62 +1,18 @@
 """On-call calendars for the PagerDuty integration.
 
-The combined calendar shows all on-call shifts for the user.
-One calendar entity is created per on-call rotation the user participates in,
-where a rotation is identified by the tuple (schedule_id, policy_id, level).
-Overlapping rotations therefore show up as independent entities with their
-own on/off state, so automations can react to, say, "I just became on-call
-for Production P0 L2" without string-matching attributes.
+The combined calendar shows all on-call shifts for the user. In addition, one
+per-schedule calendar entity is created for each schedule the user is on-call
+for, so automations can react to "I'm on-call for schedule X" without having
+to match attributes on the combined entity. Per-schedule entities are
+disabled by default; users enable only the ones they need.
 """
 
-from dataclasses import dataclass
-
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .entity import pagerduty_device_info
-
-
-@dataclass(frozen=True)
-class Rotation:
-    """Identifies one on-call rotation for a user."""
-
-    schedule_id: str
-    policy_id: str
-    level: int
-
-    @property
-    def unique_id_suffix(self) -> str:
-        return f"{self.schedule_id}_{self.policy_id}_l{self.level}"
-
-
-def _format_summary(schedule_name, policy_name, level):
-    """Compose a human-readable event summary."""
-    parts = [schedule_name or "On-call"]
-    if policy_name:
-        label = policy_name
-        if level is not None:
-            label = f"{label} L{level}"
-        parts.append(label)
-    elif level is not None:
-        parts.append(f"L{level}")
-    return " · ".join(parts)
-
-
-def _format_description(schedule_id, user_summary, policy, level):
-    """Compose the event description with structured on-call context."""
-    lines = []
-    if user_summary:
-        lines.append(f"On-call: {user_summary}")
-    if policy:
-        lines.append(
-            f"Escalation policy: {policy.get('summary', '?')} ({policy.get('id', '?')})"
-        )
-    if level is not None:
-        lines.append(f"Escalation level: {level}")
-    if schedule_id:
-        lines.append(f"Schedule ID: {schedule_id}")
-    return "\n".join(lines)
 
 
 def _parse_datetime(date_str):
@@ -65,63 +21,35 @@ def _parse_datetime(date_str):
     return dt_util.parse_datetime(date_str)
 
 
-def _rotation_shifts(data, user_id):
-    """Yield the user's rendered shifts with their rotation identity."""
+def _schedule_shifts(data, user_id, schedule_id):
+    """Yield the user's rendered shifts for a single schedule."""
     for on_call in data.get("on_calls", []):
         user = on_call.get("user") or {}
         if not user or user.get("id") != user_id:
             continue
         schedule = on_call.get("schedule") or {}
-        policy = on_call.get("escalation_policy") or {}
-        level = on_call.get("escalation_level")
-        if not schedule.get("id") or not policy.get("id") or level is None:
-            # Without a stable identity the rotation can't own an entity.
+        if schedule.get("id") != schedule_id:
             continue
-        yield (
-            Rotation(schedule["id"], policy["id"], int(level)),
-            policy,
-            schedule,
-            on_call,
-        )
+        yield schedule, on_call
 
 
-def _build_events_for_rotation(data, user_id, rotation):
-    """Produce CalendarEvents belonging to a single rotation."""
-    schedule_id = rotation.schedule_id
-    level = rotation.level
-    events: list[CalendarEvent] = []
-    seen_shifts = set()
+def _user_schedules(data, user_id):
+    """Map schedule_id to schedule_name for each schedule the user is on."""
+    seen: dict[str, str | None] = {}
+    for on_call in data.get("on_calls", []):
+        user = on_call.get("user") or {}
+        if not user or user.get("id") != user_id:
+            continue
+        schedule = on_call.get("schedule") or {}
+        schedule_id = schedule.get("id")
+        if not schedule_id or schedule_id in seen:
+            continue
+        seen[schedule_id] = schedule.get("summary")
+    return seen
 
-    for shift_rotation, policy, schedule, on_call in _rotation_shifts(data, user_id):
-        if shift_rotation != rotation:
-            continue
-        start = _parse_datetime(on_call.get("start"))
-        end = _parse_datetime(on_call.get("end"))
-        if start is None or end is None:
-            continue
-        shift = (start, end)
-        if shift in seen_shifts:
-            continue
-        seen_shifts.add(shift)
-        user_summary = on_call["user"].get("summary", "")
-        events.append(
-            CalendarEvent(
-                summary=_format_summary(
-                    schedule.get("summary"), policy.get("summary"), level
-                ),
-                start=start,
-                end=end,
-                location=user_summary,
-                description=_format_description(
-                    schedule_id, user_summary, policy, level
-                ),
-                uid=(
-                    f"{rotation.unique_id_suffix}-oncall-"
-                    f"{start.isoformat()}-{end.isoformat()}"
-                ),
-            )
-        )
-    return events
+
+def _rotation_unique_id(user_id, schedule_id):
+    return f"pd_oncall_{user_id}_{schedule_id}"
 
 
 class PagerDutyCalendar(CalendarEntity):
@@ -191,39 +119,60 @@ class PagerDutyCalendar(CalendarEntity):
         )
 
 
-class PagerDutyRotationCalendar(CoordinatorEntity, CalendarEntity):
-    """One calendar entity for a single on-call rotation."""
+class PagerDutyScheduleCalendar(CoordinatorEntity, CalendarEntity):
+    """One calendar entity for a single on-call schedule."""
 
-    def __init__(self, coordinator, user_id, rotation, schedule_name, policy_name):
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator, user_id, schedule_id, schedule_name):
         super().__init__(coordinator)
         self.user_id = user_id
-        self.rotation = rotation
-        name_parts = [schedule_name or rotation.schedule_id]
-        if policy_name:
-            name_parts.append(policy_name)
-        name_parts.append(f"L{rotation.level}")
-        self._attr_name = f"PagerDuty {' '.join(name_parts)}"
-        self._attr_unique_id = (
-            f"pd_oncall_{user_id}_{rotation.unique_id_suffix}"
-        )
+        self.schedule_id = schedule_id
+        self._attr_name = f"PagerDuty {schedule_name or schedule_id}"
+        self._attr_unique_id = _rotation_unique_id(user_id, schedule_id)
         self._attr_device_info = pagerduty_device_info(coordinator)
 
-    def _events(self):
-        return _build_events_for_rotation(
-            self.coordinator.data, self.user_id, self.rotation
-        )
+    def _build_events(self):
+        events: list[CalendarEvent] = []
+        seen_shifts = set()
+        for schedule, on_call in _schedule_shifts(
+            self.coordinator.data, self.user_id, self.schedule_id
+        ):
+            start = _parse_datetime(on_call.get("start"))
+            end = _parse_datetime(on_call.get("end"))
+            if start is None or end is None:
+                continue
+            shift = (start, end)
+            if shift in seen_shifts:
+                continue
+            seen_shifts.add(shift)
+            user_summary = on_call["user"].get("summary", "")
+            events.append(
+                CalendarEvent(
+                    summary=schedule.get("summary", "On-call"),
+                    start=start,
+                    end=end,
+                    location=user_summary,
+                    description=f"Schedule ID: {self.schedule_id}",
+                    uid=(
+                        f"{self.schedule_id}-oncall-"
+                        f"{start.isoformat()}-{end.isoformat()}"
+                    ),
+                )
+            )
+        return events
 
     async def async_get_events(self, hass, start_date, end_date):
         return [
             e
-            for e in self._events()
+            for e in self._build_events()
             if e.start < end_date and e.end > start_date
         ]
 
     @property
     def event(self):
         now = dt_util.now()
-        events = self._events()
+        events = self._build_events()
         active = [e for e in events if e.start <= now < e.end]
         if active:
             return sorted(active, key=lambda e: e.start)[0]
@@ -234,35 +183,58 @@ class PagerDutyRotationCalendar(CoordinatorEntity, CalendarEntity):
 
     @property
     def extra_state_attributes(self):
-        return {
-            "schedule_id": self.rotation.schedule_id,
-            "escalation_policy_id": self.rotation.policy_id,
-            "escalation_level": self.rotation.level,
-        }
+        return {"schedule_id": self.schedule_id}
+
+
+def _registered_schedule_ids(hass, config_entry, user_id):
+    """Return schedule IDs that already have a calendar entity registered.
+
+    Without this, a rotation with no shift in the next 14 days would show up
+    as unavailable after a restart, because the live data would not list it.
+    """
+    registry = er.async_get(hass)
+    prefix = f"pd_oncall_{user_id}_"
+    schedule_ids: set[str] = set()
+    for entry in er.async_entries_for_config_entry(registry, config_entry.entry_id):
+        if entry.domain != "calendar" or not entry.unique_id.startswith(prefix):
+            continue
+        schedule_ids.add(entry.unique_id[len(prefix):])
+    return schedule_ids
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
-    """Set up the combined calendar and discover rotation calendars."""
+    """Set up the combined calendar and discover per-schedule calendars."""
     coordinator = config_entry.runtime_data
     user_id = coordinator.data.get("user_id", "")
     async_add_entities([PagerDutyCalendar(coordinator, user_id)], True)
-    known: set[Rotation] = set()
+    known: set[str] = set()
+
+    previously_known = _registered_schedule_ids(hass, config_entry, user_id)
+    if previously_known:
+        current_names = _user_schedules(coordinator.data, user_id)
+        restored = [
+            PagerDutyScheduleCalendar(
+                coordinator,
+                user_id,
+                schedule_id,
+                current_names.get(schedule_id),
+            )
+            for schedule_id in previously_known
+        ]
+        known.update(previously_known)
+        async_add_entities(restored)
 
     def _discover_and_add():
         new_entities = []
-        for rotation, policy, schedule, _ in _rotation_shifts(
+        for schedule_id, schedule_name in _user_schedules(
             coordinator.data, user_id
-        ):
-            if rotation in known:
+        ).items():
+            if schedule_id in known:
                 continue
-            known.add(rotation)
+            known.add(schedule_id)
             new_entities.append(
-                PagerDutyRotationCalendar(
-                    coordinator,
-                    user_id,
-                    rotation,
-                    schedule.get("summary"),
-                    policy.get("summary"),
+                PagerDutyScheduleCalendar(
+                    coordinator, user_id, schedule_id, schedule_name
                 )
             )
         if new_entities:
