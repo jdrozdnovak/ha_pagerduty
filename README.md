@@ -12,13 +12,19 @@ A custom integration for [Home Assistant](https://www.home-assistant.io) that co
 - View the on-call schedule of the API key owner, as a calendar.
 - View assigned incident counts and their details.
 - Support for multiple PagerDuty teams.
+- Several PagerDuty accounts side by side, for example a company and a personal one, each with its own API key.
 - Trigger an incident on a service with a notify action.
 
 ## PagerDuty requirements
 
-At the moment, the code requires the advanced-permissions option, which is only available in **Business** and **Digital Operations** plans.
+You need a PagerDuty REST API key. Both kinds work:
 
-Both a personal REST API key (user token) and an account-level API key work. With an account-level key, the account owner is used for the on-call calendar and the assigned incidents.
+| Key | Where to create it in PagerDuty | Whose on-call shifts and assigned incidents you see |
+| --- | --- | --- |
+| Personal key (user token) | **My Profile** > **User Settings** > **Create API User Token**. Requires the advanced-permissions option, which is only available in **Business** and **Digital Operations** plans. | Yours. |
+| Account-level key (general access) | **Integrations** > **Developer Tools** > **API Access Keys**. Requires the account owner or an admin. | The account owner's. |
+
+If you can't create a personal key in your own PagerDuty account, use an account-level key. You are the owner there, so you see the same data.
 
 ## Installation
 
@@ -45,9 +51,17 @@ Go to **Settings** > **Devices & services**, select **Add integration** and sear
 
 | Field | Description |
 | --- | --- |
-| API key | Your PagerDuty REST API key. |
+| API key | A [personal or account-level](#pagerduty-requirements) PagerDuty REST API key. |
 | Ignored team IDs | Optional. Comma-separated IDs of teams whose services you don't want in Home Assistant, for example `PABC123,PDEF456`. The ID is the last part of the URL of the team's page in PagerDuty. |
 | PagerDuty API server | `US` or `EU`, depending on the service region of your PagerDuty account. EU accounts have an address ending in `eu.pagerduty.com`. |
+
+### More than one account
+
+You can add as many PagerDuty accounts as you want. For each one, select **Add integration** again and enter the key of that account. This works for separate PagerDuty accounts, such as a company and a personal one, and for several people in the same PagerDuty account.
+
+Each entry is named after its user and account, for example `Alex Smith (acme)`, and has its own sensors and calendars. They belong to a device called `PagerDuty_<user ID>`. Rename the device in Home Assistant to tell your accounts apart more easily.
+
+A PagerDuty user can only be added once. To change the API key of a user, delete the entry and add it again. Home Assistant keeps the entity IDs.
 
 ## Entities
 
@@ -58,15 +72,20 @@ Data is refreshed every 30 seconds.
 | `PagerDuty Total Incidents` | Number of triggered and acknowledged incidents on your services. Attributes split the count by urgency and status. |
 | `PagerDuty Assigned Incidents` | Number of incidents assigned to you. The `assigned_incidents` attribute lists the service, title, description, status and urgency of each. |
 | `PD-<team>-<service>` | One sensor per service of your teams, with the number of triggered and acknowledged incidents. Attributes split the count by urgency and status. |
-| `PagerDuty On-Call Schedule` | Calendar with your on-call shifts for the next 14 days. |
+| `PagerDuty On-Call Schedule` | Calendar with all your on-call shifts for the next 14 days. |
+| `PagerDuty <schedule>` | One calendar for each schedule you have shifts on, so automations can react to a single schedule. These calendars are disabled by default, enable the ones you need. |
+
+The calendars only show shifts from PagerDuty schedules. If an escalation policy notifies you directly, without a schedule, you are always on call and the calendars stay empty.
 
 Services that are added in PagerDuty later show up after you reload the integration.
 
 ## Use of notifications
 
-The `notify.pagerduty` action triggers an incident on a service. You can get the service ID from the URL of the service's page in PagerDuty.
+The `notify.pagerduty` action triggers an incident on a service. You can get the service ID from the URL of the service's page in PagerDuty. If you have added several accounts, the integration uses the one that the service belongs to.
 
 The integration uses the Events API v2 integration of the service, and creates one named "Home Assistant Integration" if the service has none, so there is no need to fiddle with integration keys. Creating it needs an API key that is not read-only.
+
+The action does not work with the **Default Mobilization service** that PagerDuty adds to every account, because that service does not accept integrations. If you have no other service, create one in PagerDuty under **Services** > **Service Directory** > **New Service**.
 
 ```yaml
 action: notify.pagerduty

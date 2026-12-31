@@ -7,11 +7,35 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
-from pagerduty import Error
+from pagerduty import Error, HttpError
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(seconds=30)
+
+
+def fetch_user(session):
+    """Return the user whose data the API key shows, or None if unknown.
+
+    A personal key belongs to a user. An account-level key does not, so the
+    account owner is used instead.
+    """
+    try:
+        return session.rget("/users/me", params={"include[]": "teams"})
+    except HttpError as e:
+        # PagerDuty answers 400 to account-level keys. After any other error
+        # the key may be personal, and the owner is then someone else.
+        if e.response.status_code != 400:
+            raise
+
+    users = session.rget("/users", params={"include[]": "teams"})
+    owners = [u for u in users if u["role"] == "owner"]
+    if not owners:
+        _LOGGER.error("Could not find an owner for the account")
+        return None
+    if len(owners) > 1:
+        _LOGGER.warning("Multiple owners found; using the first encountered")
+    return owners[0]
 
 
 class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
@@ -36,7 +60,9 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         """Fetch data from the PagerDuty API."""
         try:
-            user = await self.hass.async_add_executor_job(self.fetch_user)
+            user = await self.hass.async_add_executor_job(
+                fetch_user, self.session
+            )
             _LOGGER.debug(f"Fetched user: {user}")
 
             if user is None:
@@ -106,25 +132,6 @@ class PagerDutyDataUpdateCoordinator(DataUpdateCoordinator):
         except Exception as e:
             # The coordinator logs the failure, once, when it starts failing.
             raise UpdateFailed(f"Error communicating with API: {e}") from e
-
-    def fetch_user(self):
-        """Fetch user data."""
-        try:
-            user = self.session.rget("/users/me", params={"include[]": "teams"})
-        except Error:
-            user = None
-        if user is None:
-            # Use owner as user for account keys
-            users = self.session.rget("/users", params={"include[]": "teams"})
-            owners = [u for u in users if u["role"] == "owner"]
-            if not owners:
-                _LOGGER.error("Could not find an owner for the account")
-                return None
-            if len(owners) > 1:
-                _LOGGER.warning("Multiple owners found; using the first encountered")
-            user = owners[0]
-
-        return user
 
     def fetch_teams(self):
         """Fetch team data."""
