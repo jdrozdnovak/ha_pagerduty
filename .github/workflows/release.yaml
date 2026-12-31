@@ -7,6 +7,9 @@ on:
   push:
     branches:
       - main
+    # Changes to anything else do not reach users, so they need no release.
+    paths:
+      - 'custom_components/**'
 
 permissions:
   contents: write
