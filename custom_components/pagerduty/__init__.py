@@ -21,7 +21,6 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR, Platform.CALENDAR]
 CONFIG_SCHEMA = config_validation.config_entry_only_config_schema(DOMAIN)
-DATA_HASS_CONFIG = f"{DOMAIN}_hass_config"
 
 
 def create_client(api_key: str, api_base_url: str | None) -> RestApiV2Client:
@@ -43,9 +42,13 @@ def parse_team_ids(value: str | list[str] | None) -> set[str]:
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the PagerDuty integration."""
-    # The notify platform is loaded through discovery, which needs the
-    # Home Assistant configuration.
-    hass.data[DATA_HASS_CONFIG] = config
+    # Loaded here and not per config entry, because a single notify action
+    # serves all accounts.
+    hass.async_create_task(
+        discovery.async_load_platform(
+            hass, Platform.NOTIFY, DOMAIN, {CONF_NAME: DOMAIN}, config
+        )
+    )
     return True
 
 
@@ -71,21 +74,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.runtime_data = coordinator
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    hass.async_create_task(
-        discovery.async_load_platform(
-            hass,
-            Platform.NOTIFY,
-            DOMAIN,
-            {
-                CONF_NAME: DOMAIN,
-                CONF_API_KEY: api_key,
-                CONF_API_BASE_URL: api_base_url,
-            },
-            hass.data[DATA_HASS_CONFIG],
+    # Entries created by older versions do not have a unique ID yet.
+    user_id = coordinator.data["user_id"]
+    if (
+        user_id
+        and entry.unique_id is None
+        and not hass.config_entries.async_entry_for_domain_unique_id(
+            DOMAIN, user_id
         )
-    )
+    ):
+        hass.config_entries.async_update_entry(entry, unique_id=user_id)
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
 

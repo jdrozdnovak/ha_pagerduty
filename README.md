@@ -12,13 +12,19 @@ A custom integration for [Home Assistant](https://www.home-assistant.io) that co
 - View the on-call schedule of the API key owner, as a calendar.
 - View assigned incident counts and their details.
 - Support for multiple PagerDuty teams.
+- Several PagerDuty accounts side by side, for example a company and a personal one, each with its own API key.
 - Trigger an incident on a service with a notify action.
 
 ## PagerDuty requirements
 
-At the moment, the code requires the advanced-permissions option, which is only available in **Business** and **Digital Operations** plans.
+You need a PagerDuty REST API key. Both kinds work:
 
-Both a personal REST API key (user token) and an account-level API key work. With an account-level key, the account owner is used for the on-call calendar and the assigned incidents.
+| Key | Where to create it in PagerDuty | Whose on-call shifts and assigned incidents you see |
+| --- | --- | --- |
+| Personal key (user token) | **My Profile** > **User Settings** > **Create API User Token**. Requires the advanced-permissions option, which is only available in **Business** and **Digital Operations** plans. | Yours. |
+| Account-level key (general access) | **Integrations** > **Developer Tools** > **API Access Keys**. Requires the account owner or an admin. | The account owner's. |
+
+If you can't create a personal key in your own PagerDuty account, use an account-level key. You are the owner there, so you see the same data.
 
 ## Installation
 
@@ -45,9 +51,15 @@ Go to **Settings** > **Devices & services**, select **Add integration** and sear
 
 | Field | Description |
 | --- | --- |
-| API key | Your PagerDuty REST API key. |
+| API key | A [personal or account-level](#pagerduty-requirements) PagerDuty REST API key. |
 | Ignored team IDs | Optional. Comma-separated IDs of teams whose services you don't want in Home Assistant, for example `PABC123,PDEF456`. The ID is the last part of the URL of the team's page in PagerDuty. |
 | PagerDuty API server | `US` or `EU`, depending on the service region of your PagerDuty account. EU accounts have an address ending in `eu.pagerduty.com`. |
+
+### More than one account
+
+To add another account, select **Add integration** again and enter the key of that account. This works for a separate PagerDuty account, such as a personal one, and for other people in the same PagerDuty account. Each entry is named after its user and account, for example `Alex Smith (acme)`, and has its own sensors and calendar.
+
+A PagerDuty user can only be added once. To change the API key of a user, delete the entry and add it again.
 
 ## Entities
 
@@ -64,7 +76,7 @@ Services that are added in PagerDuty later show up after you reload the integrat
 
 ## Use of notifications
 
-The `notify.pagerduty` action triggers an incident on a service. You can get the service ID from the URL of the service's page in PagerDuty.
+The `notify.pagerduty` action triggers an incident on a service. You can get the service ID from the URL of the service's page in PagerDuty. If you have added several accounts, the integration uses the one that the service belongs to.
 
 The integration uses the Events API v2 integration of the service, and creates one named "Home Assistant Integration" if the service has none, so there is no need to fiddle with integration keys. Creating it needs an API key that is not read-only.
 

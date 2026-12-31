@@ -3,12 +3,9 @@
 import logging
 from pagerduty import EventsApiV2Client, Error
 from homeassistant.components.notify import BaseNotificationService
-from . import create_client
-from .const import API_BASE_URLS, CONF_API_BASE_URL, DEFAULT_API_BASE_URL
+from .const import API_BASE_URLS, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
-
-CONF_API_KEY = "api_key"
 
 
 async def async_get_service(hass, config, discovery_info=None):
@@ -16,26 +13,17 @@ async def async_get_service(hass, config, discovery_info=None):
     if discovery_info is None:
         return None
 
-    api_key = discovery_info[CONF_API_KEY]
-    api_base_url = (
-        discovery_info.get(CONF_API_BASE_URL) or DEFAULT_API_BASE_URL
-    )
-
-    session = await hass.async_add_executor_job(
-        create_client, api_key, api_base_url
-    )
-    return PagerDutyNotificationService(session, api_base_url)
+    return PagerDutyNotificationService()
 
 
 class PagerDutyNotificationService(BaseNotificationService):
-    """Trigger PagerDuty incidents from the notify action."""
+    """Trigger PagerDuty incidents from the notify action.
 
-    def __init__(self, session, api_base_url):
-        """Initialize the service."""
-        self.session = session
-        self.api_base_url = api_base_url
+    One action serves all configured accounts, the service ID decides which
+    of them is used.
+    """
 
-    def send_message(self, message="", **kwargs):
+    async def async_send_message(self, message="", **kwargs):
         """Send a message to PagerDuty."""
         service_id = (kwargs.get("data") or {}).get("service_id")
         if not service_id:
@@ -44,22 +32,42 @@ class PagerDutyNotificationService(BaseNotificationService):
             )
             return
 
-        try:
-            integration_key = get_integration_key(self.session, service_id)
-        except Error as e:
+        # Start with the accounts that list the service. The others are still
+        # worth a try, because the service may belong to an ignored team.
+        entries = sorted(
+            self.hass.config_entries.async_loaded_entries(DOMAIN),
+            key=lambda entry: not any(
+                service["id"] == service_id
+                for service in entry.runtime_data.data["services"]
+            ),
+        )
+        await self.hass.async_add_executor_job(
+            self._trigger, entries, service_id, message
+        )
+
+    def _trigger(self, entries, service_id, message):
+        """Trigger an incident with the first account that has the service."""
+        errors = []
+        for entry in entries:
+            session = entry.runtime_data.session
+            try:
+                integration_key = get_integration_key(session, service_id)
+            except Error as e:
+                errors.append(f"{entry.title}: {e}")
+                continue
+            if integration_key:
+                break
+            errors.append(f"{entry.title}: the service has no integration key")
+        else:
+            reason = "; ".join(errors) or "no PagerDuty account is loaded"
             _LOGGER.error(
-                f"Failed to retrieve PagerDuty integration key for service_id: {service_id}: {e}"
-            )
-            return
-        if not integration_key:
-            _LOGGER.error(
-                f"Failed to retrieve PagerDuty integration key for service_id: {service_id}"
+                f"Failed to retrieve PagerDuty integration key for service_id: {service_id}: {reason}"
             )
             return
 
         events_api_base_url = (
             "https://events.pagerduty.com"
-            if self.api_base_url == API_BASE_URLS["US"]
+            if session.url == API_BASE_URLS["US"]
             else "https://events.eu.pagerduty.com"
         )
         event_session = EventsApiV2Client(integration_key)

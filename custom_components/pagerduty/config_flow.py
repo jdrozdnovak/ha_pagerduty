@@ -13,6 +13,7 @@ from .const import (
     DOMAIN,
     REQUIRED_ROLES,
 )
+from .coordinator import fetch_user
 from pagerduty import RestApiV2Client, Error
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,12 +36,17 @@ class PagerDutyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 user_input.get(CONF_API_SERVER, DEFAULT_API_SERVER)
             )
 
-            error = await self.hass.async_add_executor_job(
+            user, error = await self.hass.async_add_executor_job(
                 self._test_api_key, api_key, api_base_url
             )
             if error is None:
+                if user is not None:
+                    # The entities belong to the user, so a second key of the
+                    # same user would only add duplicates.
+                    await self.async_set_unique_id(user["id"])
+                    self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title="PagerDuty",
+                    title=self._get_title(user),
                     data={**user_input, CONF_API_BASE_URL: api_base_url},
                 )
             errors["base"] = error
@@ -68,19 +74,34 @@ class PagerDutyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return API_BASE_URLS.get(api_server, API_BASE_URLS[DEFAULT_API_SERVER])
 
     @staticmethod
+    def _get_title(user):
+        """Name the entry after its user and account: "Alex Smith (acme)".
+
+        The user alone is not enough, a work and a personal account usually
+        carry the same name.
+        """
+        if user is None:
+            return "PagerDuty"
+        # html_url looks like https://acme.pagerduty.com/users/PABC123
+        html_url = user.get("html_url") or ""
+        subdomain = html_url.removeprefix("https://").split(".")[0]
+        return f"{user['name']} ({subdomain})" if subdomain else user["name"]
+
+    @staticmethod
     def _test_api_key(api_key, api_base_url):
-        """Test the API key. Return an error key, or None if the key works."""
+        """Test the API key. Return its user and an error key, if any."""
         try:
             with RestApiV2Client(api_key, base_url=api_base_url) as session:
                 abilities = session.rget("/abilities")
+                user = fetch_user(session)
             _LOGGER.debug(f"Available roles: {abilities}")
         except Error as e:
             _LOGGER.error(f"Failed to access PagerDuty API: {e}")
             status = getattr(e.response, "status_code", None)
             if status in (401, 403):
-                return "invalid_api_key"
-            return "cannot_connect"
-        return None
+                return None, "invalid_api_key"
+            return None, "cannot_connect"
+        return user, None
 
     def _validate_user_roles(self, abilities):
         """Check if user has the required roles based on abilities."""

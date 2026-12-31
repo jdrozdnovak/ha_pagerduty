@@ -4,14 +4,14 @@
         "step": {
             "user": {
                 "title": "Connect to PagerDuty",
-                "description": "Enter your API key to connect to PagerDuty.",
+                "description": "Enter an API key of the PagerDuty account you want to add. You can add more accounts later, for example a personal one next to your company's, each with its own key.",
                 "data": {
                     "api_key": "API key",
                     "ignored_team_ids": "Ignored team IDs (comma-separated)",
                     "api_server": "PagerDuty API server"
                 },
                 "data_description": {
-                    "api_key": "A PagerDuty REST API key. A personal user token or an account-level key both work.",
+                    "api_key": "Your personal key (in PagerDuty: My Profile > User Settings > Create API User Token) or an account-level key (Integrations > API Access Keys).",
                     "ignored_team_ids": "Services of these teams are not added. Example: PABC123,PDEF456",
                     "api_server": "Choose EU if your PagerDuty account is in the EU service region (your PagerDuty address ends in eu.pagerduty.com)."
                 }
@@ -22,7 +22,7 @@
             "cannot_connect": "Could not reach PagerDuty. Check your network connection and try again."
         },
         "abort": {
-            "already_configured": "This API key is already configured."
+            "already_configured": "This PagerDuty user is already configured. To use a different API key, delete the existing entry and add it again."
         }
     }
 }

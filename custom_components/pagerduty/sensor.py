@@ -3,7 +3,10 @@
 import logging
 from collections import defaultdict
 from homeassistant.components.sensor import SensorEntity
+from homeassistant.const import Platform
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from .const import DOMAIN
 from .entity import pagerduty_device_info
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,10 +51,14 @@ async def async_setup_entry(hass, entry, async_add_entities):
         service_name = service["summary"]
         team_name = service.get("team_name")
         team_id = service.get("team_id")
-        if team_id:
-            unique_id = f"pagerduty_{team_id}_{service_id}"
-        else:
-            unique_id = f"pagerduty_{service_id}"
+        service_key = f"{team_id}_{service_id}" if team_id else service_id
+        unique_id = f"pagerduty_{service_key}"
+        if entry.unique_id:
+            # Users on the same team have the same services, so the ID has to
+            # contain the user as well.
+            old_unique_id = unique_id
+            unique_id = f"pagerduty_{entry.unique_id}_{service_key}"
+            migrate_unique_id(hass, entry, old_unique_id, unique_id)
         if team_name:
             _LOGGER.debug("User is part of team, using team_name")
             sensor_name = f"PD-{team_name}-{service_name}"
@@ -82,6 +89,25 @@ async def async_setup_entry(hass, entry, async_add_entities):
     _LOGGER.debug("PagerDuty sensors created: %s", sensors)
     # The coordinator already holds fresh data, no extra update is needed.
     async_add_entities(sensors)
+
+
+def migrate_unique_id(hass, entry, old_unique_id, new_unique_id):
+    """Move a sensor of an older version to its new unique ID.
+
+    This keeps its entity ID, history and settings.
+    """
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        Platform.SENSOR, DOMAIN, old_unique_id
+    )
+    if (
+        entity_id
+        and registry.async_get(entity_id).config_entry_id == entry.entry_id
+        and not registry.async_get_entity_id(
+            Platform.SENSOR, DOMAIN, new_unique_id
+        )
+    ):
+        registry.async_update_entity(entity_id, new_unique_id=new_unique_id)
 
 
 def calculate_attributes(data, service_id):
