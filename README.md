@@ -57,9 +57,11 @@ Go to **Settings** > **Devices & services**, select **Add integration** and sear
 
 ### More than one account
 
-To add another account, select **Add integration** again and enter the key of that account. This works for a separate PagerDuty account, such as a personal one, and for other people in the same PagerDuty account. Each entry is named after its user and account, for example `Alex Smith (acme)`, and has its own sensors and calendar.
+You can add as many PagerDuty accounts as you want. For each one, select **Add integration** again and enter the key of that account. This works for separate PagerDuty accounts, such as a company and a personal one, and for several people in the same PagerDuty account.
 
-A PagerDuty user can only be added once. To change the API key of a user, delete the entry and add it again.
+Each entry is named after its user and account, for example `Alex Smith (acme)`, and has its own sensors and calendars. They belong to a device called `PagerDuty_<user ID>`. Rename the device in Home Assistant to tell your accounts apart more easily.
+
+A PagerDuty user can only be added once. To change the API key of a user, delete the entry and add it again. Home Assistant keeps the entity IDs.
 
 ## Entities
 
@@ -70,7 +72,10 @@ Data is refreshed every 30 seconds.
 | `PagerDuty Total Incidents` | Number of triggered and acknowledged incidents on your services. Attributes split the count by urgency and status. |
 | `PagerDuty Assigned Incidents` | Number of incidents assigned to you. The `assigned_incidents` attribute lists the service, title, description, status and urgency of each. |
 | `PD-<team>-<service>` | One sensor per service of your teams, with the number of triggered and acknowledged incidents. Attributes split the count by urgency and status. |
-| `PagerDuty On-Call Schedule` | Calendar with your on-call shifts for the next 14 days. |
+| `PagerDuty On-Call Schedule` | Calendar with all your on-call shifts for the next 14 days. |
+| `PagerDuty <schedule>` | One calendar for each schedule you have shifts on, so automations can react to a single schedule. These calendars are disabled by default, enable the ones you need. |
+
+The calendars only show shifts from PagerDuty schedules. If an escalation policy notifies you directly, without a schedule, you are always on call and the calendars stay empty.
 
 Services that are added in PagerDuty later show up after you reload the integration.
 
@@ -79,6 +84,8 @@ Services that are added in PagerDuty later show up after you reload the integrat
 The `notify.pagerduty` action triggers an incident on a service. You can get the service ID from the URL of the service's page in PagerDuty. If you have added several accounts, the integration uses the one that the service belongs to.
 
 The integration uses the Events API v2 integration of the service, and creates one named "Home Assistant Integration" if the service has none, so there is no need to fiddle with integration keys. Creating it needs an API key that is not read-only.
+
+The action does not work with the **Default Mobilization service** that PagerDuty adds to every account, because that service does not accept integrations. If you have no other service, create one in PagerDuty under **Services** > **Service Directory** > **New Service**.
 
 ```yaml
 action: notify.pagerduty
